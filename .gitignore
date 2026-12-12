@@ -1,0 +1,13 @@
+﻿.env
+.env.*
+!.env.example
+venv/
+__pycache__/
+*.py[cod]
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/backups/
+data/scrip_master.json
+logs/
+.pytest_cache/
