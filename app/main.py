@@ -81,33 +81,70 @@ def rate_limit_guard(request: Request) -> None:
 
 
 def _resolve_symbol_token(symbol: str, exchange: str) -> Optional[str]:
-    """Find exchange token from loaded or cached Angel One scrip master without guessing."""
+    """Resolve active exchange token for equities and indices from Angel One scrip master."""
     sym_up = symbol.strip().upper()
     ex_up = exchange.strip().upper()
 
-    if not instrument_mgr.instruments:
+    # Common index aliases in Angel One's scrip master
+    index_aliases = {
+        "NIFTY": {"NIFTY", "NIFTY 50", "NIFTY50"},
+        "NIFTY 50": {"NIFTY", "NIFTY 50", "NIFTY50"},
+        "BANKNIFTY": {"BANKNIFTY", "NIFTY BANK"},
+        "NIFTY BANK": {"BANKNIFTY", "NIFTY BANK"},
+        "FINNIFTY": {"FINNIFTY", "NIFTY FIN SERVICE"},
+        "SENSEX": {"SENSEX"},
+    }
+    alias_set = index_aliases.get(sym_up, {sym_up})
+
+    if not getattr(instrument_mgr, "instruments", None):
         try:
             instrument_mgr.load_instruments()
         except Exception as exc:
             logger.warning("Could not load instrument master: %s", exc)
             return None
 
-    candidates = [
+    for item in instrument_mgr.instruments:
+        if getattr(item, "exchange", "").upper() != ex_up:
+            continue
+        if getattr(item, "status", "") != "ACTIVE":
+            continue
+
+        item_sym = str(getattr(item, "symbol", "") or "").strip().upper()
+        item_tsym = str(getattr(item, "trading_symbol", "") or "").strip().upper()
+        item_name = str(getattr(item, "name", "") or "").strip().upper()
+        item_itype = str(getattr(item, "instrument_type", "") or "").strip().upper()
+        base_tsym = item_tsym.split("-")[0]
+
+        # 1. Exact cash equity (-EQ) match first for standard stock tickers
+        if item_tsym == f"{sym_up}-EQ" or item_sym == f"{sym_up}-EQ":
+            return item.token
+
+        # 2. Index match (e.g., NIFTY / Nifty 50 / AMXIDX)
+        if item_itype == "AMXIDX" or "IDX" in item_itype:
+            if item_sym in alias_set or item_name in alias_set or item_tsym in alias_set:
+                return item.token
+
+        # 3. Direct symbol / name / trading_symbol match
+        if sym_up in {item_sym, item_tsym, base_tsym, item_name}:
+            return item.token
+
+    # Fallback: prefer any candidate matching base symbol/name on the requested exchange
+    fallback = [
         item
         for item in instrument_mgr.instruments
-        if item.exchange == ex_up
-        and item.status == "ACTIVE"
+        if getattr(item, "exchange", "").upper() == ex_up
+        and getattr(item, "status", "") == "ACTIVE"
         and (
-            item.symbol == sym_up
-            or item.trading_symbol == sym_up
-            or item.trading_symbol.split("-")[0].upper() == sym_up
+            str(getattr(item, "symbol", "") or "").strip().upper() in alias_set
+            or str(getattr(item, "trading_symbol", "") or "").strip().upper().split("-")[0] in alias_set
+            or str(getattr(item, "name", "") or "").strip().upper() in alias_set
         )
     ]
-    if not candidates:
-        return None
+    if fallback:
+        eq_first = [c for c in fallback if str(getattr(c, "trading_symbol", "") or "").strip().upper().endswith("-EQ")]
+        return (eq_first[0] if eq_first else fallback[0]).token
 
-    eq_matches = [c for c in candidates if c.trading_symbol.upper().endswith("-EQ")]
-    return (eq_matches[0] if eq_matches else candidates[0]).token
+    return None
 
 def _fetch_real_candles(
     symbol: str, exchange: str, timeframe: str
